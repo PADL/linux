@@ -203,6 +203,66 @@ static void ice_cgu_i2c_read(struct ice_cgu_i2c_probe *probe, u16 handle)
 	probe->valid = true;
 }
 
+/**
+ * ice_cgu_i2c_parse_write - parse a CGU write request
+ * @probe: the probe state to fill in
+ * @buf: "<bus addr> <offset> <offset size> <byte>[ <byte>...]", up to four
+ *	 bytes, NUL terminated
+ *
+ * Return: 0 on success, -EINVAL if the request is malformed.
+ */
+static int ice_cgu_i2c_parse_write(struct ice_cgu_i2c_probe *probe, char *buf)
+{
+	int bus_addr, offset, offset_size, b[4], n = -1, count;
+
+	buf = strim(buf);
+	count = sscanf(buf, "%i %i %i %i %i %i %i%n", &bus_addr, &offset,
+		       &offset_size, &b[0], &b[1], &b[2], &b[3], &n);
+	if (count < 4)
+		return -EINVAL;
+	if (bus_addr < 0 || bus_addr > 0x7f || offset < 0 ||
+	    offset > U16_MAX || offset_size < 0 || offset_size > 2)
+		return -EINVAL;
+	if (offset_size < 2 && offset > U8_MAX)
+		return -EINVAL;
+
+	probe->bus_addr = bus_addr;
+	probe->offset = offset;
+	probe->offset_size = offset_size;
+	probe->len = count - 3;
+	for (n = 0; n < probe->len; n++) {
+		if (b[n] < 0 || b[n] > U8_MAX)
+			return -EINVAL;
+		probe->data[n] = b[n];
+	}
+	return 0;
+}
+
+/**
+ * ice_cgu_i2c_send_write - issue one Write I2C (0x06E3) to the CGU
+ * @probe: the parsed request; the result is stored back into it
+ * @handle: the CGU's netlist handle
+ */
+static void ice_cgu_i2c_send_write(struct ice_cgu_i2c_probe *probe, u16 handle)
+{
+	struct ice_aqc_link_topo_addr topo = {};
+	struct ice_hw *hw = &probe->pf->hw;
+	u8 params;
+
+	topo.handle = cpu_to_le16(handle);
+	topo.topo_params.node_type_ctx =
+		FIELD_PREP(ICE_AQC_LINK_TOPO_NODE_CTX_M,
+			   ICE_AQC_LINK_TOPO_NODE_CTX_PROVIDED);
+	params = FIELD_PREP(ICE_AQC_I2C_DATA_SIZE_M, probe->len) |
+		 FIELD_PREP(ICE_CGU_I2C_OFFSET_SIZE_M, probe->offset_size);
+
+	probe->err = ice_aq_write_i2c(hw, topo, probe->bus_addr,
+				      cpu_to_le16(probe->offset), params,
+				      probe->data, NULL);
+	probe->aq_err = hw->adminq.sq_last_status;
+	probe->valid = true;
+}
+
 static ssize_t ice_cgu_i2c_write(struct file *file, const char __user *ubuf,
 				 size_t count, loff_t *ppos)
 {
@@ -225,9 +285,15 @@ static ssize_t ice_cgu_i2c_write(struct file *file, const char __user *ubuf,
 		return err;
 
 	mutex_lock(&probe->lock);
-	err = ice_cgu_i2c_parse(probe, buf);
-	if (!err)
-		ice_cgu_i2c_read(probe, handle);
+	if (buf[0] == 'w') {
+		err = ice_cgu_i2c_parse_write(probe, buf + 1);
+		if (!err)
+			ice_cgu_i2c_send_write(probe, handle);
+	} else {
+		err = ice_cgu_i2c_parse(probe, buf);
+		if (!err)
+			ice_cgu_i2c_read(probe, handle);
+	}
 	mutex_unlock(&probe->lock);
 
 	return err ? err : count;
