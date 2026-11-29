@@ -477,13 +477,15 @@ int ice_alloc_setup_tstamp_ring(struct ice_tx_ring *tx_ring)
 void ice_tstamp_ring_add(struct ice_tstamp_ring *tstamp_ring, u16 tx_idx,
 			 ktime_t txtime)
 {
-	struct timespec64 ts = ktime_to_timespec64(txtime);
 	u32 tstamp_count = tstamp_ring->count;
 	u32 j = tstamp_ring->next_to_use;
 	struct ice_ts_desc *ts_desc;
 	u32 tstamp;
 
-	tstamp = ts.tv_nsec >> ICE_TXTIME_CTX_RESOLUTION_128NS;
+	/* The hardware compares the field with bits 25:7 of the PHC's whole
+	 * nanosecond count, not of the nanoseconds within the second.
+	 */
+	tstamp = ktime_to_ns(txtime) >> ICE_TXTIME_CTX_RESOLUTION_128NS;
 
 	ts_desc = ICE_TS_DESC(tstamp_ring, j);
 	ts_desc->tx_desc_idx_tstamp = ice_build_tstamp_desc(tx_idx, tstamp);
