@@ -486,6 +486,9 @@ void ice_tstamp_ring_add(struct ice_tstamp_ring *tstamp_ring, u16 tx_idx,
 	 * nanosecond count, not of the nanoseconds within the second.
 	 */
 	tstamp = ktime_to_ns(txtime) >> ICE_TXTIME_CTX_RESOLUTION_128NS;
+	/* A field of 0 releases the frame at once: launch 128 ns later. */
+	if (!(tstamp & FIELD_MAX(ICE_TXTIME_STAMP_M)))
+		tstamp++;
 
 	ts_desc = ICE_TS_DESC(tstamp_ring, j);
 	ts_desc->tx_desc_idx_tstamp = ice_build_tstamp_desc(tx_idx, tstamp);
