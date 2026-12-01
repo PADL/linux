@@ -5173,23 +5173,6 @@ static void ice_ptp_write_direct_phc_time_e830(const struct ice_hw *hw,
 }
 
 /**
- * ice_ptp_port_cmd_e830 - Prepare all external PHYs for a timer command
- * @hw: pointer to HW struct
- * @cmd: Command to be sent to the port
- *
- * Prepare the external PHYs connected to this device for a timer sync
- * command.
- *
- * Return: 0 on success, negative error code when PHY write failed
- */
-static int ice_ptp_port_cmd_e830(struct ice_hw *hw, enum ice_ptp_tmr_cmd cmd)
-{
-	u32 val = ice_ptp_tmr_cmd_to_port_reg(hw, cmd);
-
-	return ice_write_phy_reg_e810(hw, E830_ETH_GLTSYN_CMD, val);
-}
-
-/**
  * ice_read_phy_tstamp_e830 - Read a PHY timestamp out of the external PHY
  * @hw: pointer to the HW struct
  * @idx: the timestamp index to read
@@ -5432,7 +5415,10 @@ static int ice_ptp_port_cmd(struct ice_hw *hw, enum ice_ptp_tmr_cmd cmd)
 	case ICE_MAC_E810:
 		return ice_ptp_port_cmd_e810(hw, cmd);
 	case ICE_MAC_E830:
-		return ice_ptp_port_cmd_e830(hw, cmd);
+		/* E830 syncs its PHYs itself, as its time and increment writes
+		 * already rely on; E835 firmware refuses the PHY's GLTSYN_CMD
+		 * over the sideband (ERANGE). */
+		return 0;
 	default:
 		break;
 	}
