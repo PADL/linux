@@ -22,6 +22,7 @@ static struct dpll_pin_frequency ice_cgu_pin_freq_10_mhz[] = {
 
 static struct dpll_pin_frequency ice_cgu_pin_freq_sma[] = {
 	DPLL_PIN_FREQUENCY_1PPS,
+	DPLL_PIN_FREQUENCY(8000),
 	DPLL_PIN_FREQUENCY(44100),
 	DPLL_PIN_FREQUENCY(48000),
 	DPLL_PIN_FREQUENCY(96000),
