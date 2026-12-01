@@ -53,6 +53,7 @@ patch	ice	-	8be7d304d1a1d0a71efdd6a2394cd3c66fefe8a5	ice: enable Tx Time on the 
 patch	ice	-	7c605ca246329943f1dc3ec707610db4009dfbfc	ice: add AF_XDP Tx launch time support for E830
 patch	ice	-	293b65efdf90bf3c04d1a579899b174ac546c01a	ice: dpll: accept audio frequencies on the E810-T SMA and U.FL pins
 patch	ice	-	521bf87afdf37fb1a9e5d6cdf25589c4c7a72561	ice: debugfs: read-only CGU I2C probe
+patch	ice	tnguy/next-queue:5fc3570fcc57	e776323c12793bf5ba7ea4c58f69159bda964b05	ice: compute a Tx time stamp from the whole PHC nanosecond count
 patch	igb	-	2076d7170ebd80458c20e92689b66fb2fc6bdd7a	igb: hold the address list lock when programming the Rx mode directly
 patch	igb	-	53b19a4799984ba88cea04d27699247eba12caa0	igb: write only MTA registers that differ and read the table back
 patch	igb	-	95a8795b7de60b2f1418585f410cfb57f60b40cf	igb: honour AF_XDP Tx launch time on the i210
