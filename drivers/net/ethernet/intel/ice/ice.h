@@ -778,8 +778,9 @@ static inline struct xsk_buff_pool *ice_get_xp_from_qid(struct ice_vsi *vsi,
  * ice_is_txtime_ena - check if Tx Time is enabled on the Tx ring
  * @ring: pointer to Tx ring
  *
- * An XDP ring has Tx Time enabled when its queue does and an AF_XDP
- * zero-copy socket is bound to that queue.
+ * An XDP ring has Tx Time enabled when it is rx_rings[q]->xdp_ring, the
+ * ring of ice_tx_xsk_pool(), for a queue q with Tx Time and an AF_XDP
+ * zero-copy socket, and no other queue or NAPI produces on it.
  *
  * Return: true if the Tx ring has Tx Time enabled, false otherwise.
  */
@@ -787,18 +788,35 @@ static inline bool ice_is_txtime_ena(const struct ice_tx_ring *ring)
 {
 	struct ice_vsi *vsi = ring->vsi;
 	struct ice_pf *pf = vsi->back;
-	u16 q_index = ring->q_index;
+	int q, want = -1, users = 0;
+	bool shared = false;
 
 	if (vsi->type != ICE_VSI_PF)
 		return false;
 
-	if (ice_ring_is_xdp(ring)) {
-		q_index -= vsi->alloc_txq;
-		if (!ice_get_xp_from_qid(vsi, q_index))
-			return false;
+	if (!ice_ring_is_xdp(ring))
+		return test_bit(ring->q_index, pf->txtime_txqs);
+
+	/* configuration path only: find the queues using this XDP ring */
+	ice_for_each_rxq(vsi, q) {
+		struct ice_rx_ring *rx_ring = vsi->rx_rings[q];
+
+		if (!rx_ring || rx_ring->xdp_ring != ring)
+			continue;
+		if (++users > 1 || rx_ring->q_vector != ring->q_vector)
+			shared = true;
+		if (want < 0 && test_bit(q, pf->txtime_txqs) &&
+		    ice_get_xp_from_qid(vsi, q))
+			want = q;
 	}
 
-	return test_bit(q_index, pf->txtime_txqs);
+	if (want >= 0 && shared) {
+		netdev_warn(vsi->netdev, "Tx Time refused on queue %d: its XDP ring %u is shared\n",
+			    want, ring->q_index - vsi->alloc_txq);
+		return false;
+	}
+
+	return want >= 0;
 }
 
 /**
