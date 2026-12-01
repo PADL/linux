@@ -1332,6 +1332,24 @@ ice_fill_txq_meta(const struct ice_vsi *vsi, struct ice_tx_ring *ring,
 }
 
 /**
+ * ice_qp_xdp_ring - XDP ring of a queue pair
+ * @vsi: VSI that contains the queue pair
+ * @q_idx: queue index
+ *
+ * The ring the queue's XDP_TX and AF_XDP zero-copy frames go out on, as
+ * picked by ice_map_xdp_rings(); not necessarily vsi->xdp_rings[q_idx].
+ *
+ * Return: the XDP ring, or NULL if the VSI has none.
+ */
+static struct ice_tx_ring *ice_qp_xdp_ring(struct ice_vsi *vsi, u16 q_idx)
+{
+	if (!vsi->xdp_rings)
+		return NULL;
+
+	return vsi->rx_rings[q_idx]->xdp_ring;
+}
+
+/**
  * ice_qp_reset_stats - Resets all stats for rings of given index
  * @vsi: VSI that contains rings of interest
  * @q_idx: ring index in array
@@ -1339,6 +1357,7 @@ ice_fill_txq_meta(const struct ice_vsi *vsi, struct ice_tx_ring *ring,
 static void ice_qp_reset_stats(struct ice_vsi *vsi, u16 q_idx)
 {
 	struct ice_vsi_stats *vsi_stat;
+	struct ice_tx_ring *xdp_ring;
 	struct ice_pf *pf;
 
 	pf = vsi->back;
@@ -1353,9 +1372,10 @@ static void ice_qp_reset_stats(struct ice_vsi *vsi, u16 q_idx)
 	       sizeof(vsi_stat->rx_ring_stats[q_idx]->rx_stats));
 	memset(&vsi_stat->tx_ring_stats[q_idx]->stats, 0,
 	       sizeof(vsi_stat->tx_ring_stats[q_idx]->stats));
-	if (vsi->xdp_rings)
-		memset(&vsi->xdp_rings[q_idx]->ring_stats->stats, 0,
-		       sizeof(vsi->xdp_rings[q_idx]->ring_stats->stats));
+	xdp_ring = ice_qp_xdp_ring(vsi, q_idx);
+	if (xdp_ring)
+		memset(&xdp_ring->ring_stats->stats, 0,
+		       sizeof(xdp_ring->ring_stats->stats));
 }
 
 /**
@@ -1365,9 +1385,11 @@ static void ice_qp_reset_stats(struct ice_vsi *vsi, u16 q_idx)
  */
 static void ice_qp_clean_rings(struct ice_vsi *vsi, u16 q_idx)
 {
+	struct ice_tx_ring *xdp_ring = ice_qp_xdp_ring(vsi, q_idx);
+
 	ice_clean_tx_ring(vsi->tx_rings[q_idx]);
-	if (vsi->xdp_rings)
-		ice_clean_tx_ring(vsi->xdp_rings[q_idx]);
+	if (xdp_ring)
+		ice_clean_tx_ring(xdp_ring);
 	ice_clean_rx_ring(vsi->rx_rings[q_idx]);
 }
 
@@ -1381,8 +1403,8 @@ static void ice_qp_clean_rings(struct ice_vsi *vsi, u16 q_idx)
 int ice_qp_dis(struct ice_vsi *vsi, u16 q_idx)
 {
 	struct ice_txq_meta txq_meta = { };
+	struct ice_tx_ring *tx_ring, *xdp_ring;
 	struct ice_q_vector *q_vector;
-	struct ice_tx_ring *tx_ring;
 	struct ice_rx_ring *rx_ring;
 	int fail = 0;
 	int err;
@@ -1391,6 +1413,7 @@ int ice_qp_dis(struct ice_vsi *vsi, u16 q_idx)
 		return -EINVAL;
 
 	tx_ring = vsi->tx_rings[q_idx];
+	xdp_ring = ice_qp_xdp_ring(vsi, q_idx);
 	rx_ring = vsi->rx_rings[q_idx];
 	q_vector = rx_ring->q_vector;
 
@@ -1405,9 +1428,7 @@ int ice_qp_dis(struct ice_vsi *vsi, u16 q_idx)
 	err = ice_vsi_stop_tx_ring(vsi, ICE_NO_RESET, 0, tx_ring, &txq_meta);
 	if (!fail)
 		fail = err;
-	if (vsi->xdp_rings) {
-		struct ice_tx_ring *xdp_ring = vsi->xdp_rings[q_idx];
-
+	if (xdp_ring) {
 		memset(&txq_meta, 0, sizeof(txq_meta));
 		ice_fill_txq_meta(vsi, xdp_ring, &txq_meta);
 		err = ice_vsi_stop_tx_ring(vsi, ICE_NO_RESET, 0, xdp_ring,
@@ -1432,6 +1453,7 @@ int ice_qp_dis(struct ice_vsi *vsi, u16 q_idx)
  */
 int ice_qp_ena(struct ice_vsi *vsi, u16 q_idx)
 {
+	struct ice_tx_ring *xdp_ring = ice_qp_xdp_ring(vsi, q_idx);
 	struct ice_q_vector *q_vector;
 	int fail = 0;
 	bool link_up;
@@ -1441,10 +1463,11 @@ int ice_qp_ena(struct ice_vsi *vsi, u16 q_idx)
 	if (!fail)
 		fail = err;
 
-	if (ice_is_xdp_ena_vsi(vsi)) {
-		struct ice_tx_ring *xdp_ring = vsi->xdp_rings[q_idx];
+	if (ice_is_xdp_ena_vsi(vsi) && xdp_ring) {
+		DEFINE_RAW_FLEX(struct ice_aqc_add_tx_qgrp, qg_buf, txqs, 1);
 
-		err = ice_vsi_cfg_single_txq(vsi, vsi->xdp_rings, q_idx);
+		qg_buf->num_txqs = 1;
+		err = ice_vsi_cfg_txq(vsi, xdp_ring, qg_buf);
 		if (!fail)
 			fail = err;
 		ice_set_ring_xdp(xdp_ring);
