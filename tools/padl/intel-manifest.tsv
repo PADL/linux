@@ -56,6 +56,7 @@ patch	ice	-	1639d1571a3118d7a3da7c5635c48fa5571e0eb3	ice: dpll: accept 8 kHz on 
 patch	ice	-	cb9861fbe474ac14b978ba36f4f9d3dfeaadb849	ice: E830: adjust the PHC without the PHY port command
 patch	ice	-	521bf87afdf37fb1a9e5d6cdf25589c4c7a72561	ice: debugfs: read-only CGU I2C probe
 patch	ice	tnguy/next-queue:5fc3570fcc57	e776323c12793bf5ba7ea4c58f69159bda964b05	ice: compute a Tx time stamp from the whole PHC nanosecond count
+patch	ice	-	2344b1505ee0b5ee4d18cc672389c96a64c4a8cf	ice: put Tx Time on the XDP ring an AF_XDP pool transmits on
 patch	igb	-	2076d7170ebd80458c20e92689b66fb2fc6bdd7a	igb: hold the address list lock when programming the Rx mode directly
 patch	igb	-	53b19a4799984ba88cea04d27699247eba12caa0	igb: write only MTA registers that differ and read the table back
 patch	igb	-	95a8795b7de60b2f1418585f410cfb57f60b40cf	igb: honour AF_XDP Tx launch time on the i210
@@ -98,3 +99,4 @@ marker	ice	sym+	ice_xsk_request_launch_time	"ice: add AF_XDP Tx launch time supp
 marker	ice	sym+	ice_tstamp_ring_asap	"ice: enable Tx Time on the XDP ring of an AF_XDP zero-copy queue" (releases at the PHC time read from GLTSYN_TIME)
 marker	ice	sym+	ice_tstamp_ring_add	"ice: factor out the Tx time stamp descriptor write"
 marker	ice	str+	cgu part number: 0x%02x timer owner: %d	"ice: debugfs: read-only CGU I2C probe"
+marker	ice	str+	Tx Time refused on queue %d: its XDP ring %u is shared	"ice: put Tx Time on the XDP ring an AF_XDP pool transmits on" (the AF_XDP pool's ring is rx_rings[q]->xdp_ring)
