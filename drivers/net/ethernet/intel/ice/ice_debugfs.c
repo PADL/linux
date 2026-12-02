@@ -263,6 +263,87 @@ static void ice_cgu_i2c_send_write(struct ice_cgu_i2c_probe *probe, u16 handle)
 	probe->valid = true;
 }
 
+#define ICE_CGU_I2C_PAGE_SEL	0x7f
+
+/**
+ * ice_cgu_i2c_xfer - one register read or write at a 1-byte offset
+ * @pf: PF owning the CGU
+ * @handle: the CGU's netlist handle
+ * @bus_addr: 7-bit I2C address
+ * @offset: register offset in the current page
+ * @data: bytes to write, or room for the bytes read
+ * @len: number of bytes (at most 4 for a write, 15 for a read)
+ * @write: true for Write I2C, false for Read I2C
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+static int ice_cgu_i2c_xfer(struct ice_pf *pf, u16 handle, u16 bus_addr,
+			    u8 offset, u8 *data, u8 len, bool write)
+{
+	struct ice_aqc_link_topo_addr topo = {};
+	u8 params;
+
+	topo.handle = cpu_to_le16(handle);
+	topo.topo_params.node_type_ctx =
+		FIELD_PREP(ICE_AQC_LINK_TOPO_NODE_CTX_M,
+			   ICE_AQC_LINK_TOPO_NODE_CTX_PROVIDED);
+	params = FIELD_PREP(ICE_AQC_I2C_DATA_SIZE_M, len) |
+		 FIELD_PREP(ICE_CGU_I2C_OFFSET_SIZE_M, 1);
+	if (write)
+		return ice_aq_write_i2c(&pf->hw, topo, bus_addr,
+					cpu_to_le16(offset), params, data,
+					NULL);
+	return ice_aq_read_i2c(&pf->hw, topo, bus_addr, cpu_to_le16(offset),
+			       params | ICE_AQC_I2C_USE_REPEATED_START, data,
+			       NULL);
+}
+
+/**
+ * ice_cgu_i2c_paged - access a register on a given page of the CGU
+ * @probe: the parsed request; @offset carries page << 7 | offset
+ * @handle: the CGU's netlist handle
+ * @write: true to write @probe->data, false to read into it
+ *
+ * Selects the page, checks it held across the access and puts the previous
+ * page back, all under pf->dplls.lock so the driver's own CGU commands do
+ * not run in between. A page changed by the firmware gives -EAGAIN.
+ */
+static void ice_cgu_i2c_paged(struct ice_cgu_i2c_probe *probe, u16 handle,
+			      bool write)
+{
+	struct ice_pf *pf = probe->pf;
+	u8 page = probe->offset >> 7, offset = probe->offset & 0x7f;
+	u16 bus = probe->bus_addr;
+	u8 old, now;
+	int err;
+
+	mutex_lock(&pf->dplls.lock);
+	err = ice_cgu_i2c_xfer(pf, handle, bus, ICE_CGU_I2C_PAGE_SEL, &old, 1,
+			       false);
+	if (!err)
+		err = ice_cgu_i2c_xfer(pf, handle, bus, ICE_CGU_I2C_PAGE_SEL,
+				       &page, 1, true);
+	if (!err)
+		err = ice_cgu_i2c_xfer(pf, handle, bus, ICE_CGU_I2C_PAGE_SEL,
+				       &now, 1, false);
+	if (!err && now != page)
+		err = -EAGAIN;
+	if (!err)
+		err = ice_cgu_i2c_xfer(pf, handle, bus, offset, probe->data,
+				       probe->len, write);
+	if (!err)
+		err = ice_cgu_i2c_xfer(pf, handle, bus, ICE_CGU_I2C_PAGE_SEL,
+				       &now, 1, false);
+	if (!err && now != page)
+		err = -EAGAIN;
+	ice_cgu_i2c_xfer(pf, handle, bus, ICE_CGU_I2C_PAGE_SEL, &old, 1, true);
+	mutex_unlock(&pf->dplls.lock);
+
+	probe->err = err;
+	probe->aq_err = pf->hw.adminq.sq_last_status;
+	probe->valid = true;
+}
+
 static ssize_t ice_cgu_i2c_write(struct file *file, const char __user *ubuf,
 				 size_t count, loff_t *ppos)
 {
@@ -289,6 +370,14 @@ static ssize_t ice_cgu_i2c_write(struct file *file, const char __user *ubuf,
 		err = ice_cgu_i2c_parse_write(probe, buf + 1);
 		if (!err)
 			ice_cgu_i2c_send_write(probe, handle);
+	} else if (buf[0] == 'P') {
+		err = ice_cgu_i2c_parse_write(probe, buf + 1);
+		if (!err)
+			ice_cgu_i2c_paged(probe, handle, true);
+	} else if (buf[0] == 'p') {
+		err = ice_cgu_i2c_parse(probe, buf + 1);
+		if (!err)
+			ice_cgu_i2c_paged(probe, handle, false);
 	} else {
 		err = ice_cgu_i2c_parse(probe, buf);
 		if (!err)

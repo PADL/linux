@@ -8,8 +8,7 @@
 #include "ice_ptp_consts.h"
 
 static struct dpll_pin_frequency ice_cgu_pin_freq_common[] = {
-	DPLL_PIN_FREQUENCY_1PPS,
-	DPLL_PIN_FREQUENCY_10MHZ,
+	DPLL_PIN_FREQUENCY_RANGE(1, 25000000),
 };
 
 static struct dpll_pin_frequency ice_cgu_pin_freq_1_hz[] = {
@@ -21,11 +20,7 @@ static struct dpll_pin_frequency ice_cgu_pin_freq_10_mhz[] = {
 };
 
 static struct dpll_pin_frequency ice_cgu_pin_freq_sma[] = {
-	DPLL_PIN_FREQUENCY_1PPS,
-	DPLL_PIN_FREQUENCY(44100),
-	DPLL_PIN_FREQUENCY(48000),
-	DPLL_PIN_FREQUENCY(96000),
-	DPLL_PIN_FREQUENCY_10MHZ,
+	DPLL_PIN_FREQUENCY_RANGE(1, 25000000),
 };
 
 static const struct ice_cgu_pin_desc ice_e810t_sfp_cgu_inputs[] = {
