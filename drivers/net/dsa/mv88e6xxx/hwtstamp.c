@@ -461,8 +461,11 @@ static int mv88e6xxx_txtstamp_work(struct mv88e6xxx_chip *chip,
 				      ARRAY_SIZE(departure_block));
 	mv88e6xxx_reg_unlock(chip);
 
-	if (err)
+	if (err) {
+		dev_err_ratelimited(chip->dev, "p%d: failed to read tx timestamp: %pe\n",
+				    ps->port_id, ERR_PTR(err));
 		goto free_and_clear_skb;
+	}
 
 	if (!(departure_block[0] & MV88E6XXX_PTP_TS_VALID)) {
 		if (time_is_before_jiffies(ps->tx_tstamp_start +
