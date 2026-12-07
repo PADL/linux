@@ -254,32 +254,35 @@ mv88e6xxx_cc_coeff_get(struct mv88e6xxx_chip *chip)
 	}
 }
 
-static u64 mv88e6352_ptp_clock_read(struct cyclecounter *cc)
+/* Read the 32-bit PTP global time counter at @addr. The caller holds reg_lock.
+ * On failure, return the previous count so that the timecounter does not
+ * advance, rather than 0, which it would see as a wrap of up to 2^32 cycles.
+ */
+static u64 mv88e6xxx_ptp_clock_read_time(struct mv88e6xxx_chip *chip, int addr)
 {
-	struct mv88e6xxx_chip *chip = cc_to_chip(cc);
 	u16 phc_time[2];
 	int err;
 
-	err = mv88e6xxx_tai_read(chip, MV88E6352_TAI_TIME_LO, phc_time,
-				 ARRAY_SIZE(phc_time));
-	if (err)
-		return 0;
-	else
-		return ((u32)phc_time[1] << 16) | phc_time[0];
+	err = mv88e6xxx_tai_read(chip, addr, phc_time, ARRAY_SIZE(phc_time));
+	if (err) {
+		dev_err_ratelimited(chip->dev, "failed to read PTP clock: %pe\n",
+				    ERR_PTR(err));
+		return chip->tstamp_cycles;
+	}
+
+	return ((u32)phc_time[1] << 16) | phc_time[0];
+}
+
+static u64 mv88e6352_ptp_clock_read(struct cyclecounter *cc)
+{
+	return mv88e6xxx_ptp_clock_read_time(cc_to_chip(cc),
+					     MV88E6352_TAI_TIME_LO);
 }
 
 static u64 mv88e6165_ptp_clock_read(struct cyclecounter *cc)
 {
-	struct mv88e6xxx_chip *chip = cc_to_chip(cc);
-	u16 phc_time[2];
-	int err;
-
-	err = mv88e6xxx_tai_read(chip, MV88E6165_PTP_GC_TIME_LO, phc_time,
-				 ARRAY_SIZE(phc_time));
-	if (err)
-		return 0;
-	else
-		return ((u32)phc_time[1] << 16) | phc_time[0];
+	return mv88e6xxx_ptp_clock_read_time(cc_to_chip(cc),
+					     MV88E6165_PTP_GC_TIME_LO);
 }
 
 /* mv88e6352_config_eventcap - configure TAI event capture
