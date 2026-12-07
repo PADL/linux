@@ -120,6 +120,11 @@ static int __mv88e6xxx_rmu_request_retry(struct mv88e6xxx_chip *chip,
 
 	dev_kfree_skb_any(skb);
 
+	if (err >= 0 && attempts > 1)
+		dev_warn_ratelimited(chip->dev, "RMU: request succeeded after %d attempts, %lld ms\n",
+				     attempts,
+				     ktime_to_ms(ktime_sub(ktime_get(), now)));
+
 	if (err == -ETIMEDOUT) {
 		bool defer = chip->rmu_state == MV88E6XXX_RMU_ONLY_ENABLED &&
 			     !chip->ds->dst->setup;
@@ -819,8 +824,8 @@ void mv88e6xxx_rmu_frame2reg_handler(struct dsa_switch *ds,
 
 	if (!dsa_inband_complete(&chip->rmu_inband, seqno,
 				 rmu_header, resp_len, err))
-		dev_dbg_ratelimited(ds->dev, "RMU: dropped stale reply: rx seqno %d, current %d\n",
-				    seqno, dsa_inband_seqno(&chip->rmu_inband));
+		dev_warn_ratelimited(ds->dev, "RMU: dropped stale reply: rx seqno %d, current %d\n",
+				     seqno, dsa_inband_seqno(&chip->rmu_inband));
 drop:
 	return;
 }
