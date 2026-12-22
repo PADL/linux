@@ -7075,6 +7075,10 @@ static int mv88e6xxx_port_mdb_add(struct dsa_switch *ds, int port,
 	int err = 0;
 	u8 state;
 
+	/* The broadcast entry is the driver's own, and has every port */
+	if (is_broadcast_ether_addr(obj->addr))
+		return -EOPNOTSUPP;
+
 	mv88e6xxx_reg_lock(chip);
 
 	/* Note that AVB_NRL entries persist independently of the MQPRIO mode;
@@ -7114,6 +7118,8 @@ static int mv88e6xxx_port_mdb_add(struct dsa_switch *ds, int port,
 	if (err) {
 		mdb->ports = old.ports;
 		mdb->state = old.state;
+		/* The entry may have been loaded before the failure */
+		mv88e6xxx_mdb_sync(chip, mdb);
 		if (!mdb->ports) {
 			list_del(&mdb->node);
 			kfree(mdb);
@@ -7140,6 +7146,9 @@ static int mv88e6xxx_port_mdb_del(struct dsa_switch *ds, int port,
 	if (mdb) {
 		mdb->ports &= ~BIT(port);
 		err = mv88e6xxx_mdb_sync(chip, mdb);
+		/* Still in the hardware, unless its VLAN has gone */
+		if (err && err != -EOPNOTSUPP)
+			mdb->ports |= BIT(port);
 		if (!mdb->ports) {
 			list_del(&mdb->node);
 			kfree(mdb);
