@@ -7139,19 +7139,17 @@ static int mv88e6xxx_port_mdb_del(struct dsa_switch *ds, int port,
 	struct mv88e6xxx_chip *chip = ds->priv;
 	struct mv88e6xxx_mdb *mdb;
 	int err = 0;
-	u16 ports;
 
 	mv88e6xxx_reg_lock(chip);
 
 	mdb = mv88e6xxx_mdb_find(chip, obj->addr, obj->vid);
 	if (mdb) {
-		ports = mdb->ports;
 		mdb->ports &= ~BIT(port);
 		err = mv88e6xxx_mdb_sync(chip, mdb);
-		/* Still in the hardware, unless its VLAN has gone */
-		if (err && err != -EOPNOTSUPP)
-			mdb->ports = ports;
-		if (!mdb->ports) {
+		/* Keep an empty group the switch may still have, so that a
+		 * later sync purges it. If its VLAN has gone, so has the entry.
+		 */
+		if (!mdb->ports && (!err || err == -EOPNOTSUPP)) {
 			list_del(&mdb->node);
 			kfree(mdb);
 		}
