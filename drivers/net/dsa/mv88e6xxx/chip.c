@@ -6918,6 +6918,7 @@ static struct mv88e6xxx_chip *mv88e6xxx_alloc_chip(struct device *dev)
 	spin_lock_init(&chip->ptp_clock_lock);
 	INIT_LIST_HEAD(&chip->mdios);
 	idr_init(&chip->policies);
+	INIT_LIST_HEAD(&chip->mdbs);
 	INIT_LIST_HEAD(&chip->msts);
 	INIT_LIST_HEAD(&chip->tcam.entries);
 
@@ -7013,66 +7014,111 @@ unwind:
 	return err;
 }
 
-static bool mv88e6xxx_atu_mc_entry_changed(const struct mv88e6xxx_atu_entry *existing,
-					   int port,
-					   const struct switchdev_obj_port_mdb *mdb,
-					   u8 state)
+/* A multicast group as the bridge has it. The ATU entry cannot stand in for
+ * this, as it does not tell a member port from a router port.
+ */
+struct mv88e6xxx_mdb {
+	struct list_head node;
+	unsigned char addr[ETH_ALEN];
+	u16 vid;
+	u16 ports;
+	u8 state;
+};
+
+static struct mv88e6xxx_mdb *mv88e6xxx_mdb_find(struct mv88e6xxx_chip *chip,
+						const unsigned char *addr,
+						u16 vid)
 {
-	if (!ether_addr_equal(existing->mac, mdb->addr))
-		return false;
+	struct mv88e6xxx_mdb *mdb;
 
-	if (existing->state != MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC &&
-	    existing->state != MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC_AVB_NRL)
-		return false;
+	list_for_each_entry(mdb, &chip->mdbs, node)
+		if (mdb->vid == vid && ether_addr_equal(mdb->addr, addr))
+			return mdb;
 
-	if (existing->state == state)
-		return false;
+	return NULL;
+}
 
-	if (!(existing->portvec & ~BIT(port)))
-		return false;
+/* Load a group's ATU entry, or purge it once no port is a member. An IP group
+ * also goes to the router ports; a reserved stream goes to its listeners only.
+ */
+static int mv88e6xxx_mdb_sync(struct mv88e6xxx_chip *chip,
+			      const struct mv88e6xxx_mdb *mdb)
+{
+	struct mv88e6xxx_atu_entry entry;
+	u16 fid;
+	int err;
 
-	return true;
+	err = mv88e6xxx_port_db_get(chip, mdb->addr, mdb->vid, &fid, &entry);
+	if (err)
+		return err;
+
+	memset(&entry, 0, sizeof(entry));
+	ether_addr_copy(entry.mac, mdb->addr);
+
+	if (mdb->ports) {
+		entry.state = mdb->state;
+		entry.portvec = mdb->ports;
+		if (mdb->state == MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC &&
+		    ether_addr_is_ip_mcast(mdb->addr))
+			entry.portvec |= chip->mrouter_ports;
+	}
+
+	return mv88e6xxx_g1_atu_loadpurge(chip, fid, &entry);
 }
 
 static int mv88e6xxx_port_mdb_add(struct dsa_switch *ds, int port,
-				  const struct switchdev_obj_port_mdb *mdb,
+				  const struct switchdev_obj_port_mdb *obj,
 				  struct dsa_db db)
 {
 	struct mv88e6xxx_chip *chip = ds->priv;
-	struct mv88e6xxx_atu_entry existing;
+	struct mv88e6xxx_mdb *mdb, old;
+	int err = 0;
 	u8 state;
-	u16 fid;
-	int err;
 
 	mv88e6xxx_reg_lock(chip);
 
 	/* Note that AVB_NRL entries persist independently of the MQPRIO mode;
 	 * as ingress rate control is not used by this driver, this is safe.
 	 */
-	if ((mdb->flags & SWITCHDEV_MDB_F_DYNAMIC_RESERVATION) && chip->info->qav)
+	if ((obj->flags & SWITCHDEV_MDB_F_DYNAMIC_RESERVATION) && chip->info->qav)
 		state = MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC_AVB_NRL;
 	else
 		state = MV88E6XXX_G1_ATU_DATA_STATE_MC_STATIC;
 
-	err = mv88e6xxx_port_db_get(chip, mdb->addr, mdb->vid, &fid, &existing);
-	if (err)
-		goto out;
+	mdb = mv88e6xxx_mdb_find(chip, obj->addr, obj->vid);
+	if (!mdb) {
+		mdb = kzalloc(sizeof(*mdb), GFP_KERNEL);
+		if (!mdb) {
+			err = -ENOMEM;
+			goto out;
+		}
 
-	if (mv88e6xxx_atu_mc_entry_changed(&existing, port, mdb, state)) {
+		ether_addr_copy(mdb->addr, obj->addr);
+		mdb->vid = obj->vid;
+		list_add_tail(&mdb->node, &chip->mdbs);
+	} else if (mdb->state != state && (mdb->ports & ~BIT(port))) {
 		dev_info_ratelimited(chip->dev,
 				     "p%d: cannot offload MDB %pM: dynamic reservation state conflicts with existing entry\n",
-				     port, mdb->addr);
+				     port, obj->addr);
 		err = -EINVAL;
 		goto out;
 	}
 
-	err = mv88e6xxx_port_db_loadpurge_entry(chip, port, fid, mdb->addr,
-						&existing, state);
-	if (err)
-		goto out;
+	old = *mdb;
+	mdb->ports |= BIT(port);
+	mdb->state = state;
 
-	if (!mv88e6xxx_port_db_find(chip, mdb->addr, mdb->vid))
+	err = mv88e6xxx_mdb_sync(chip, mdb);
+	if (!err && !mv88e6xxx_port_db_find(chip, obj->addr, obj->vid))
 		err = -ENOSPC;
+	if (err) {
+		mdb->ports = old.ports;
+		mdb->state = old.state;
+		if (!mdb->ports) {
+			list_del(&mdb->node);
+			kfree(mdb);
+		}
+	}
 
 out:
 	mv88e6xxx_reg_unlock(chip);
@@ -7081,14 +7127,54 @@ out:
 }
 
 static int mv88e6xxx_port_mdb_del(struct dsa_switch *ds, int port,
-				  const struct switchdev_obj_port_mdb *mdb,
+				  const struct switchdev_obj_port_mdb *obj,
 				  struct dsa_db db)
 {
 	struct mv88e6xxx_chip *chip = ds->priv;
-	int err;
+	struct mv88e6xxx_mdb *mdb;
+	int err = 0;
 
 	mv88e6xxx_reg_lock(chip);
-	err = mv88e6xxx_port_db_load_purge(chip, port, mdb->addr, mdb->vid, 0);
+
+	mdb = mv88e6xxx_mdb_find(chip, obj->addr, obj->vid);
+	if (mdb) {
+		mdb->ports &= ~BIT(port);
+		err = mv88e6xxx_mdb_sync(chip, mdb);
+		if (!mdb->ports) {
+			list_del(&mdb->node);
+			kfree(mdb);
+		}
+	}
+
+	mv88e6xxx_reg_unlock(chip);
+
+	return err;
+}
+
+static int mv88e6xxx_port_mrouter_set(struct dsa_switch *ds, int port,
+				      bool enable)
+{
+	struct mv88e6xxx_chip *chip = ds->priv;
+	struct mv88e6xxx_mdb *mdb;
+	int err = 0, ret;
+
+	mv88e6xxx_reg_lock(chip);
+
+	if (enable)
+		chip->mrouter_ports |= BIT(port);
+	else
+		chip->mrouter_ports &= ~BIT(port);
+
+	/* One group's failure must not keep the others from the router */
+	list_for_each_entry(mdb, &chip->mdbs, node) {
+		if (!ether_addr_is_ip_mcast(mdb->addr))
+			continue;
+
+		ret = mv88e6xxx_mdb_sync(chip, mdb);
+		if (ret)
+			err = ret;
+	}
+
 	mv88e6xxx_reg_unlock(chip);
 
 	return err;
@@ -7900,6 +7986,7 @@ static const struct dsa_switch_ops mv88e6xxx_switch_ops = {
 	.port_fdb_dump		= mv88e6xxx_port_fdb_dump,
 	.port_mdb_add		= mv88e6xxx_port_mdb_add,
 	.port_mdb_del		= mv88e6xxx_port_mdb_del,
+	.port_mrouter_set	= mv88e6xxx_port_mrouter_set,
 	.port_mirror_add	= mv88e6xxx_port_mirror_add,
 	.port_mirror_del	= mv88e6xxx_port_mirror_del,
 	.crosschip_bridge_join	= mv88e6xxx_crosschip_bridge_join,

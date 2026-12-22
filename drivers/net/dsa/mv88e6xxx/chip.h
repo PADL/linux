@@ -461,6 +461,12 @@ struct mv88e6xxx_chip {
 	/* Policy Control List IDs and rules */
 	struct idr policies;
 
+	/* Multicast groups offloaded from the bridge, and the ports with a
+	 * multicast router behind them, which IP groups are also sent to
+	 */
+	struct list_head mdbs;
+	u16 mrouter_ports;
+
 	/* There can be two interrupt controllers, which are chained
 	 * off a GPIO as interrupt source
 	 */
